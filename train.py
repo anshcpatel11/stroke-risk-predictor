@@ -309,7 +309,7 @@ def main():
 
     # Save the stacking ensemble as the production pickle bundle (unchanged behavior
     # for the existing Streamlit app / app.py, which expects this exact structure)
-    best = results["stacking_ensemble"]
+    best = results["random_forest"]
     pipeline_bundle = {
         "preprocessor": preprocessor,
         "model": best["model"],
@@ -319,7 +319,7 @@ def main():
     os.makedirs(os.path.dirname(args.model_out), exist_ok=True)
     with open(args.model_out, "wb") as f:
         pickle.dump(pipeline_bundle, f)
-    print(f"\n  Production model (stacking ensemble) saved to: {args.model_out}")
+    print(f"\n  Production model (random forest) saved to: {args.model_out}")
     print(f"  Run `mlflow ui` and open http://127.0.0.1:5000 to compare all 4 runs.")
     print("─" * 60 + "\n")
 
