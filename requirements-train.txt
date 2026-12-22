@@ -1,0 +1,5 @@
+# Extra dependencies for retraining (python train.py) and the notebook
+-r requirements.txt
+seaborn>=0.13
+jupyter
+mlflow>=2.14

@@ -307,7 +307,7 @@ def main():
         m = r["metrics"]
         print(f"  {name:<26}{m['accuracy']:<8}{m['precision']:<8}{m['recall']:<8}{m['f1']:<8}{m['roc_auc']:<8}")
 
-    # Save the stacking ensemble as the production pickle bundle (unchanged behavior
+    # Save the random forest as the production pickle bundle (unchanged behavior
     # for the existing Streamlit app / app.py, which expects this exact structure)
     best = results["random_forest"]
     pipeline_bundle = {

@@ -1,36 +1,26 @@
 """
 app.py — Stroke Risk Prediction Streamlit App
-Trains the model at startup (cached) to avoid sklearn version mismatch with pickle.
+Loads the pre-trained Random Forest pipeline saved by train.py.
 
 Usage:
+    python train.py      # once, to create model/stroke_pipeline.pkl
     streamlit run app.py
 """
 
+import pickle
 import warnings
 import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
 import streamlit as st
-
 from pathlib import Path
-from sklearn.compose import ColumnTransformer
-from sklearn.ensemble import (
-    RandomForestClassifier, HistGradientBoostingClassifier, StackingClassifier
-)
-from sklearn.impute import SimpleImputer
-from sklearn.linear_model import LogisticRegression
-from sklearn.metrics import f1_score
-from sklearn.model_selection import StratifiedKFold, train_test_split
-from sklearn.pipeline import Pipeline
-from sklearn.preprocessing import OneHotEncoder, StandardScaler
-from sklearn.utils import resample
 
 warnings.filterwarnings("ignore")
-RANDOM_STATE = 42
 
 st.set_page_config(page_title="Stroke Risk Predictor", page_icon="🧠", layout="wide")
 
 def engineer_features(df):
+    # Must stay identical to engineer_features() in train.py
     df = df.copy()
     df["glucose_risk"] = pd.cut(
         df["avg_glucose_level"], bins=[0, 100, 125, 999],
@@ -49,64 +39,15 @@ def engineer_features(df):
     df["age_x_heart_disease"] = df["age"] * df["heart_disease"]
     return df
 
-@st.cache_resource(show_spinner="Training model... (first load only, ~30 seconds)")
+@st.cache_resource(show_spinner="Loading model...")
 def load_model():
-    for p in [Path("data/healthcare-dataset-stroke-data.csv"),
-              Path("../data/healthcare-dataset-stroke-data.csv")]:
-        if p.exists():
-            df = pd.read_csv(p)
-            break
-    else:
-        st.error("data/healthcare-dataset-stroke-data.csv not found.")
+    path = Path("model/stroke_pipeline.pkl")
+    if not path.exists():
+        st.error("model/stroke_pipeline.pkl not found. Run `python train.py` first.")
         st.stop()
-
-    df = df[df["gender"] != "Other"].reset_index(drop=True)
-    df = engineer_features(df)
-    X  = df.drop(columns=["id", "stroke"])
-    y  = df["stroke"]
-
-    num_feats = ["age","avg_glucose_level","bmi","comorbidity_score","age_x_hypertension","age_x_heart_disease"]
-    bin_feats = ["hypertension","heart_disease"]
-    cat_feats = ["gender","ever_married","work_type","Residence_type","smoking_status","glucose_risk","bmi_category","age_group"]
-
-    preprocessor = ColumnTransformer([
-        ("num", Pipeline([("i", SimpleImputer(strategy="median")), ("s", StandardScaler())]), num_feats),
-        ("bin", Pipeline([("i", SimpleImputer(strategy="most_frequent"))]), bin_feats),
-        ("cat", Pipeline([("i", SimpleImputer(strategy="most_frequent")),
-                          ("e", OneHotEncoder(handle_unknown="ignore", sparse_output=False))]), cat_feats),
-    ])
-
-    X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.2, random_state=RANDOM_STATE, stratify=y)
-    X_train_proc = preprocessor.fit_transform(X_train)
-
-    y_arr = np.array(y_train)
-    X_maj, X_min = X_train_proc[y_arr==0], X_train_proc[y_arr==1]
-    target = len(X_maj) // 4
-    X_min_over = resample(X_min, n_samples=target, replace=True, random_state=RANDOM_STATE)
-    X_bal = np.vstack([X_maj, X_min_over])
-    y_bal = np.concatenate([np.zeros(len(X_maj), dtype=int), np.ones(target, dtype=int)])
-    idx   = np.random.RandomState(RANDOM_STATE).permutation(len(X_bal))
-    X_bal, y_bal = X_bal[idx], y_bal[idx]
-
-    cv = StratifiedKFold(n_splits=5, shuffle=True, random_state=RANDOM_STATE)
-    model = StackingClassifier(
-        estimators=[
-            ("lr",  LogisticRegression(max_iter=2000, class_weight="balanced", random_state=RANDOM_STATE)),
-            ("rf",  RandomForestClassifier(n_estimators=300, max_depth=8, min_samples_leaf=5,
-                                           class_weight="balanced", random_state=RANDOM_STATE, n_jobs=-1)),
-            ("hgb", HistGradientBoostingClassifier(max_iter=200, max_depth=6, learning_rate=0.05,
-                                                   class_weight="balanced", random_state=RANDOM_STATE)),
-        ],
-        final_estimator=LogisticRegression(max_iter=2000, class_weight="balanced", random_state=RANDOM_STATE),
-        cv=cv, passthrough=False, n_jobs=-1
-    )
-    model.fit(X_bal, y_bal)
-
-    X_test_proc = preprocessor.transform(X_test)
-    probas = model.predict_proba(X_test_proc)[:, 1]
-    ts = np.linspace(0.05, 0.95, 200)
-    f1s = [f1_score(np.array(y_test), (probas >= t).astype(int), zero_division=0) for t in ts]
-    return preprocessor, model, float(ts[np.argmax(f1s)])
+    with open(path, "rb") as f:
+        bundle = pickle.load(f)
+    return bundle["preprocessor"], bundle["model"], bundle["threshold"]
 
 def risk_tier(p):
     if p < 0.20:  return "Low",      "#27ae60", "✅"
@@ -115,7 +56,7 @@ def risk_tier(p):
 
 def draw_gauge(prob):
     fig, ax = plt.subplots(figsize=(4, 2.2), subplot_kw={"aspect": "equal"})
-    fig.patch.set_facecolor("none"); ax.set_facecolor("none")
+    fig.patch.set_facecolor("white"); ax.set_facecolor("white")
     theta = np.linspace(np.pi, 0, 200)
     ax.plot(np.cos(theta), np.sin(theta), color="#e0e0e0", linewidth=18, solid_capstyle="round")
     _, color, _ = risk_tier(prob)
@@ -141,7 +82,7 @@ def draw_factors(row):
     vals = list(factors.values())
     colors = ["#e74c3c" if v > 0.6 else "#f39c12" if v > 0.3 else "#27ae60" for v in vals]
     fig, ax = plt.subplots(figsize=(4, 3))
-    fig.patch.set_facecolor("none"); ax.set_facecolor("none")
+    fig.patch.set_facecolor("white"); ax.set_facecolor("white")
     ax.barh(list(factors.keys()), vals, color=colors, edgecolor="white", height=0.6)
     ax.set_xlim(0, 1); ax.set_xlabel("Relative Risk Level", fontsize=9)
     ax.set_title("Key Risk Factors", fontsize=10, fontweight="bold", pad=8)
@@ -211,4 +152,4 @@ with col_results:
         st.info("Fill in patient details and click **Calculate Risk** to see the assessment.")
 
 st.divider()
-st.caption("Model: Stacking Ensemble (LR + RF + HistGBM) | Dataset: UCI Stroke Prediction | Built by Ansh Patel — github.com/anshcpatel11")
+st.caption("Model: Random Forest | Dataset: Kaggle Stroke Prediction | Built by Ansh Patel — github.com/anshcpatel11")
