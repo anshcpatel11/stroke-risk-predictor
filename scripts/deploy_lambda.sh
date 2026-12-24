@@ -5,7 +5,7 @@
 #
 # Usage:   scripts/deploy_lambda.sh
 # Env overrides (all optional):
-#   AWS_REGION      default: aws configure region, else us-east-1
+#   AWS_REGION      default: the AWS CLI's configured region (aws configure get region)
 #   FUNCTION_NAME   default: stroke-risk-api
 #   ECR_REPO        default: stroke-risk-api
 #   ROLE_NAME       default: stroke-risk-api-lambda-role
@@ -17,7 +17,11 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 REGION="${AWS_REGION:-$(aws configure get region 2>/dev/null || true)}"
-REGION="${REGION:-us-east-1}"
+if [[ -z "$REGION" ]]; then
+  echo "No AWS region: set one with 'aws configure set region <region>' or export AWS_REGION." >&2
+  exit 1
+fi
+echo "Region: $REGION"
 FUNCTION_NAME="${FUNCTION_NAME:-stroke-risk-api}"
 ECR_REPO="${ECR_REPO:-stroke-risk-api}"
 ROLE_NAME="${ROLE_NAME:-stroke-risk-api-lambda-role}"
@@ -134,9 +138,21 @@ fi
 
 # --------------------------------------------------- reserved concurrency
 log "Reserved concurrency: $RESERVED_CONCURRENCY"
-aws lambda put-function-concurrency --function-name "$FUNCTION_NAME" \
-  --reserved-concurrent-executions "$RESERVED_CONCURRENCY" >/dev/null
-echo "set"
+# New accounts have an account-wide concurrency quota of 10, and Lambda keeps
+# at least 10 unreserved, so any reservation is refused until the quota is
+# raised (Service Quotas > Lambda > Concurrent executions). In that case the
+# account quota itself caps this function at 10, so warn and carry on.
+if ! out=$(aws lambda put-function-concurrency --function-name "$FUNCTION_NAME" \
+             --reserved-concurrent-executions "$RESERVED_CONCURRENCY" 2>&1 >/dev/null); then
+  if grep -q "UnreservedConcurrentExecution below its minimum" <<<"$out"; then
+    echo "WARNING: not set: the account's concurrency quota is too low to reserve any." >&2
+    echo "         The function is capped by the account-wide quota instead." >&2
+  else
+    echo "$out" >&2; exit 1
+  fi
+else
+  echo "set"
+fi
 
 # --------------------------------------------------------- function URL
 log "Function URL (auth NONE)"

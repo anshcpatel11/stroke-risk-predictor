@@ -2,7 +2,7 @@
 # smoke_test_live.sh — check a deployed Stroke Risk Predictor API.
 #
 # Usage: scripts/smoke_test_live.sh <base-url>
-#   e.g. scripts/smoke_test_live.sh https://abc123.lambda-url.us-east-1.on.aws
+#   e.g. scripts/smoke_test_live.sh https://abc123.lambda-url.us-east-2.on.aws
 #        scripts/smoke_test_live.sh http://localhost:8000
 #
 # Runs GET /health and POST /predict with the high- and low-risk patients from
