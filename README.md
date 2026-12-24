@@ -83,6 +83,52 @@ mlflow ui
 
 ---
 
+## Deployment (AWS Lambda)
+
+The FastAPI service (`api.py`) can also run on AWS Lambda, alongside the existing Docker/Render deployment (the original `Dockerfile` is unchanged).
+
+**Architecture**
+
+```
+client ──HTTPS──▶ Lambda Function URL (auth NONE)
+                        │
+                        ▼
+           Lambda (container image, arm64, 1024 MB, 30 s, reserved concurrency 2)
+           ┌───────────────────────────────────────────────┐
+           │ AWS Lambda Web Adapter (extension)             │
+           │   └─▶ uvicorn api:app on localhost:8000        │
+           │         └─ model/stroke_pipeline.pkl            │
+           └───────────────────────────────────────────────┘
+                        │
+                        ▼
+           CloudWatch Logs (/aws/lambda/stroke-risk-api, 7-day retention)
+
+image: Amazon ECR (stroke-risk-api, lifecycle policy keeps the last 2 images)
+```
+
+- **`Dockerfile.lambda`** builds the same `python:3.12-slim` image with the same pinned `requirements-api.txt`, plus the [AWS Lambda Web Adapter](https://github.com/awslabs/aws-lambda-web-adapter). The adapter turns Function URL events into ordinary HTTP requests, so `api.py` runs unmodified under uvicorn: no Mangum handler, no Lambda-specific code, and one image definition that behaves the same locally, on Render and on Lambda.
+- **Reserved concurrency of 2** caps cost and abuse: at most two instances run at once, and further requests get HTTP 429 instead of scaling.
+
+**Deploy** (needs the AWS CLI v2 configured, Docker with buildx, and `jq`):
+
+```bash
+scripts/deploy_lambda.sh                         # idempotent: creates or updates everything, prints the URL
+scripts/smoke_test_live.sh <function-url>        # /health + high/low-risk /predict checks
+```
+
+The deploy script creates the ECR repo and IAM execution role (AWSLambdaBasicExecutionRole only) if they are missing, builds a `linux/arm64` image with `--provenance=false` (Lambda rejects attestation manifests), pushes it, deploys by digest, and sets up the Function URL, concurrency limit and log retention. The account ID is looked up at runtime, never stored.
+
+The smoke test works against any base URL, including a local container:
+
+```bash
+docker buildx build --platform linux/arm64 --provenance=false -f Dockerfile.lambda -t stroke-api-lambda --load .
+docker run --rm -p 8000:8000 stroke-api-lambda
+scripts/smoke_test_live.sh http://localhost:8000
+# expected: high-risk p=0.7678 "High", low-risk p=0.0129 "Low"
+```
+
+---
+
 ## Dataset
 
 Kaggle Stroke Prediction dataset — included in `data/`, no download needed.
