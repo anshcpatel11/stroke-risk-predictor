@@ -1,0 +1,6 @@
+# BuildKit uses this file only for Dockerfile.lambda builds.
+# Allow-list: only what the Lambda image needs.
+*
+!requirements-api.txt
+!api.py
+!model/stroke_pipeline.pkl

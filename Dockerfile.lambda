@@ -1,0 +1,35 @@
+# Dockerfile.lambda — container image for AWS Lambda.
+#
+# The plain Dockerfile (used by Render) is left untouched. This image runs the
+# exact same api.py under uvicorn; the AWS Lambda Web Adapter extension sits in
+# front of it and translates Lambda invoke events (Function URL payloads) into
+# ordinary HTTP requests to localhost:8000.
+#
+# Build (Apple Silicon / any host):
+#   docker buildx build --platform linux/arm64 --provenance=false \
+#       -f Dockerfile.lambda -t stroke-api-lambda .
+FROM python:3.12-slim
+
+# Lambda Web Adapter: any binary in /opt/extensions is started by Lambda as an
+# extension. Pinned to a specific release for reproducible builds.
+COPY --from=public.ecr.aws/awsguru/aws-lambda-adapter:0.9.1 /lambda-adapter /opt/extensions/lambda-adapter
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    # Port uvicorn listens on; the adapter forwards requests here.
+    AWS_LWA_PORT=8000 \
+    # api.py has no "/" route, so point the adapter's readiness probe at /health.
+    AWS_LWA_READINESS_CHECK_PATH=/health
+
+WORKDIR /app
+
+# Same pinned versions as the Render image (scikit-learn/numpy/pandas must
+# match the pickled pipeline).
+COPY requirements-api.txt .
+RUN pip install --no-cache-dir -r requirements-api.txt
+
+COPY api.py .
+COPY model/stroke_pipeline.pkl model/stroke_pipeline.pkl
+
+# Lambda's filesystem is read-only apart from /tmp; nothing here writes to disk.
+CMD ["uvicorn", "api:app", "--host", "0.0.0.0", "--port", "8000"]

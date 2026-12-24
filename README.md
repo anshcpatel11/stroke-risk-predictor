@@ -83,6 +83,69 @@ mlflow ui
 
 ---
 
+## Deployment (AWS Lambda)
+
+The FastAPI service (`api.py`) also runs on AWS Lambda in **us-east-2**, alongside the existing Docker/Render deployment (the original `Dockerfile` is unchanged).
+
+**Live API:** https://g2mpug4tgqm5cngy5dvemcs5gu0fzwln.lambda-url.us-east-2.on.aws ([`/health`](https://g2mpug4tgqm5cngy5dvemcs5gu0fzwln.lambda-url.us-east-2.on.aws/health), [`/docs`](https://g2mpug4tgqm5cngy5dvemcs5gu0fzwln.lambda-url.us-east-2.on.aws/docs))
+
+```bash
+curl -X POST https://g2mpug4tgqm5cngy5dvemcs5gu0fzwln.lambda-url.us-east-2.on.aws/predict \
+  -H 'Content-Type: application/json' \
+  -d '{"age":75,"gender":"Male","hypertension":true,"heart_disease":true,"ever_married":"Yes","work_type":"Private","Residence_type":"Urban","avg_glucose_level":220.0,"bmi":32.0,"smoking_status":"smokes"}'
+# {"probability":0.7678,"risk_tier":"High","threshold":0.5656,"above_threshold":true}
+```
+
+**Architecture**
+
+```
+client ──HTTPS──▶ Lambda Function URL (auth NONE, us-east-2)
+                        │
+                        ▼
+           Lambda (container image, arm64, 1024 MB, 30 s)
+           ┌───────────────────────────────────────────────┐
+           │ AWS Lambda Web Adapter (extension)             │
+           │   └─▶ uvicorn api:app on localhost:8000        │
+           │         └─ model/stroke_pipeline.pkl            │
+           └───────────────────────────────────────────────┘
+                        │
+                        ▼
+           CloudWatch Logs (/aws/lambda/stroke-risk-api, 7-day retention)
+
+image: Amazon ECR (stroke-risk-api, lifecycle policy keeps the last 2 images)
+```
+
+- **`Dockerfile.lambda`** builds the same `python:3.12-slim` image with the same pinned `requirements-api.txt`, plus the [AWS Lambda Web Adapter](https://github.com/awslabs/aws-lambda-web-adapter). The adapter turns Function URL events into ordinary HTTP requests, so `api.py` runs unmodified under uvicorn: no Mangum handler, no Lambda-specific code, and one image definition that behaves the same locally, on Render and on Lambda.
+- **Concurrency cap:** the deploy script asks for reserved concurrency of 2 (at most two instances; further requests get HTTP 429). New AWS accounts have an account-wide quota of only 10 concurrent executions, and Lambda must keep 10 unreserved, so the reservation is refused until that quota is raised. Until then the script prints a warning, and the account quota (10) is the cap.
+
+**Measured latency** (client-side `curl` round trip to `POST /predict`, 2026-12-24):
+
+| | Latency | Notes |
+|---|---|---|
+| Cold start, first after a fresh image push | 18.4 s | Init hit Lambda's 10 s init limit while the new image was not yet cached, then re-ran inside the request |
+| Cold start, typical (3 forced fresh environments) | 2.7 s / 3.3 s / 4.6 s | Server-side init 2.4–4.1 s (importing pandas/scikit-learn, loading the model) |
+| Warm, p50 over 20 requests | **157 ms** | p90 220 ms; new TLS connection per request; server-side duration 20–40 ms |
+
+**Deploy** (needs the AWS CLI v2 configured, Docker with buildx, and `jq`; uses the CLI's configured region, override with `AWS_REGION`):
+
+```bash
+scripts/deploy_lambda.sh                         # idempotent: creates or updates everything, prints the URL
+scripts/smoke_test_live.sh <function-url>        # /health + high/low-risk /predict checks
+```
+
+The deploy script creates the ECR repo and IAM execution role (AWSLambdaBasicExecutionRole only) if they are missing, builds a `linux/arm64` image with `--provenance=false` (Lambda rejects attestation manifests), pushes it, deploys by digest, and sets up the Function URL, concurrency limit and log retention. The account ID is looked up at runtime, never stored.
+
+The smoke test works against any base URL, including a local container:
+
+```bash
+docker buildx build --platform linux/arm64 --provenance=false -f Dockerfile.lambda -t stroke-api-lambda --load .
+docker run --rm -p 8000:8000 stroke-api-lambda
+scripts/smoke_test_live.sh http://localhost:8000
+# expected: high-risk p=0.7678 "High", low-risk p=0.0129 "Low"
+```
+
+---
+
 ## Dataset
 
 Kaggle Stroke Prediction dataset — included in `data/`, no download needed.
