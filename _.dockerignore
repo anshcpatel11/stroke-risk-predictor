@@ -1,0 +1,14 @@
+__pycache__/
+*.pyc
+.venv/
+.git/
+.ipynb_checkpoints/
+notebooks/
+plots/
+data/
+mlruns/
+mlartifacts/
+mlflow.db
+test_api.py
+.pytest_cache/
+README.md
