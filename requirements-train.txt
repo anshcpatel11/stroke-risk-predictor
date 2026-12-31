@@ -3,3 +3,4 @@
 seaborn>=0.13
 jupyter
 mlflow>=2.14
+imbalanced-learn==0.14.2  # oversampling inside CV folds (training only; not needed by the API)

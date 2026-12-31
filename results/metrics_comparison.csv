@@ -1,0 +1,9 @@
+approach,model,threshold,roc_auc,pr_auc,precision,recall,f1,accuracy
+legacy_test_tuned,logistic_regression,0.7284,0.8275,0.1977,0.2055,0.6,0.3061,0.8669
+legacy_test_tuned,random_forest,0.5656,0.835,0.2072,0.2254,0.78,0.3498,0.8581
+legacy_test_tuned,hist_gradient_boosting,0.4977,0.8186,0.1747,0.2,0.46,0.2788,0.8836
+legacy_test_tuned,stacking_ensemble,0.4344,0.787,0.1632,0.2083,0.4,0.274,0.8963
+honest_oof,logistic_regression,0.7736,0.8275,0.1977,0.1982,0.44,0.2733,0.8855
+honest_oof,random_forest,0.4977,0.835,0.2072,0.177,0.8,0.2899,0.8082
+honest_oof,hist_gradient_boosting,0.5023,0.8186,0.1747,0.1947,0.44,0.2699,0.8836
+honest_oof,stacking_ensemble,0.7827,0.8367,0.2209,0.2077,0.54,0.3,0.8767
