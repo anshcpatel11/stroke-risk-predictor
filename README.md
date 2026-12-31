@@ -19,10 +19,10 @@ Stroke is a leading cause of death and long-term disability worldwide. Early ide
 ## Key Techniques
 
 - **Clinical feature engineering** — ADA glucose risk tiers (Normal / Prediabetic / Diabetic), WHO BMI categories, stroke-relevant age bands (Under 40 / 40-55 / 55-65 / Over 65), cardiovascular comorbidity score, and age × hypertension / age × heart disease interaction features
-- **Random oversampling** — training set resampled to 4:1 majority-to-minority ratio to handle extreme 20:1 class imbalance; applied to training data only to prevent leakage
+- **Random oversampling inside the folds** — minority class resampled to a 4:1 majority-to-minority ratio to handle the 20:1 class imbalance. It runs as a step inside an `imblearn` Pipeline, so it only ever sees the rows a model is being trained on (each CV training fold, including the Stacking Ensemble's internal folds) and never the validation or test rows
 - **Model comparison** — Logistic Regression, Random Forest, HistGradientBoosting, and a Stacking Ensemble (LR meta-learner, 5-fold stratified CV) evaluated side by side
 - **MLflow experiment tracking** — every candidate model logged with parameters, metrics, and a deployable pipeline artifact for reproducible comparison
-- **Threshold optimization** — precision-recall sweep across 200 thresholds
+- **Threshold chosen on held-out training data** — F1-maximising threshold from 5-fold out-of-fold predictions on the training set; the test set is used once, for the final evaluation
 - **Permutation importance** — model-agnostic feature interpretation that avoids the high-cardinality bias of tree-based importance
 - **Streamlit deployment** — app loads a pre-trained pipeline (preprocessor + model) with pinned dependency versions and serves predictions with a gauge chart, risk tier badge, and per-patient risk factor visualization
 
@@ -30,17 +30,58 @@ Stroke is a leading cause of death and long-term disability worldwide. Early ide
 
 ## Results
 
-| Model | Accuracy | Precision | Recall | F1 | ROC-AUC |
-|---|---|---|---|---|---|
-| Logistic Regression | 0.7182 | 0.1281 | 0.82 | 0.2216 | 0.8275 |
-| HistGradient Boosting | 0.8836 | 0.1947 | 0.44 | 0.2699 | 0.8186 |
-| Stacking Ensemble | 0.8973 | 0.1765 | 0.30 | 0.2222 | 0.7870 |
-| Stacking (opt. threshold=0.434) | 0.8963 | 0.2083 | 0.40 | 0.2740 | 0.7870 |
-| **Random Forest** | **0.8092** | **0.1778** | **0.80** | **0.2909** | **0.8350** |
+Test set: 1,022 patients, 50 strokes, held out from all training and tuning and scored once. Each model's decision threshold was chosen on the training set (see [How the threshold is chosen](#how-the-threshold-is-chosen)).
 
-Random Forest achieved the best F1 (0.2909) and ROC-AUC (0.8350) and is the model served in the live app. Its high recall (0.80) means it correctly identifies 80% of true stroke cases — the most clinically important metric here, where missing a high-risk patient is more costly than a false alarm.
+| Model | Threshold | ROC-AUC | PR-AUC | Precision | Recall | F1 |
+|---|---|---|---|---|---|---|
+| Logistic Regression | 0.774 | 0.8275 | 0.1977 | 0.1982 | 0.44 | 0.2733 |
+| HistGradient Boosting | 0.502 | 0.8186 | 0.1747 | 0.1947 | 0.44 | 0.2699 |
+| Stacking Ensemble | 0.783 | 0.8367 | 0.2209 | 0.2077 | 0.54 | 0.3000 |
+| **Random Forest (deployed)** | **0.498** | **0.8350** | **0.2072** | **0.1770** | **0.80** | **0.2899** |
+
+PR-AUC (average precision) is the more informative ranking metric here: a model with no skill scores 0.049, the stroke rate. The Random Forest catches 40 of the 50 test strokes, but about 4 in 5 patients it flags did not have a stroke (precision 0.18). With 50 positives, one patient moves recall by 2 points, so the differences between models above are within noise.
+
+### Previous (test-tuned) numbers vs. the current ones
+
+An earlier version of `train.py` picked each threshold by maximising F1 **on the test set**, then reported metrics at that threshold on the same test set. It also oversampled the training set *before* the Stacking Ensemble's internal 5-fold CV, so 95–99% of each validation fold's stroke cases were copies of rows in the training fold. The table below compares the two procedures on the same test set. `python train.py` logs both to MLflow as separate runs (tag `approach`) and writes [`results/metrics_comparison.csv`](results/metrics_comparison.csv).
+
+| Model | Procedure | Threshold | ROC-AUC | PR-AUC | Precision | Recall | F1 |
+|---|---|---|---|---|---|---|---|
+| Random Forest (deployed) | previous: threshold tuned on test | 0.566 | 0.8350 | 0.2072 | 0.2254 | 0.78 | 0.3498 |
+| Random Forest (deployed) | current: threshold from training OOF | 0.498 | 0.8350 | 0.2072 | 0.1770 | 0.80 | 0.2899 |
+| Stacking Ensemble | previous: test-tuned threshold, oversampled before CV | 0.434 | 0.7870 | 0.1632 | 0.2083 | 0.40 | 0.2740 |
+| Stacking Ensemble | current: training OOF, oversampled inside folds | 0.783 | 0.8367 | 0.2209 | 0.2077 | 0.54 | 0.3000 |
+| Logistic Regression | previous | 0.728 | 0.8275 | 0.1977 | 0.2055 | 0.60 | 0.3061 |
+| Logistic Regression | current | 0.774 | 0.8275 | 0.1977 | 0.1982 | 0.44 | 0.2733 |
+| HistGradient Boosting | previous | 0.498 | 0.8186 | 0.1747 | 0.2000 | 0.46 | 0.2788 |
+| HistGradient Boosting | current | 0.502 | 0.8186 | 0.1747 | 0.1947 | 0.44 | 0.2699 |
+
+- **Deployed Random Forest:** the fitted model is unchanged (identical probabilities). Only its threshold moved, from 0.5656 to 0.4977. The previous F1 of 0.3498 was an artifact of choosing the threshold on the test labels; the honest F1 is 0.2899. Recall happens to be 0.80 rather than 0.78 because the honest threshold is slightly lower.
+- **Stacking Ensemble:** the leak made the base models' out-of-fold scores look far better than they were (HistGradientBoosting OOF ROC-AUC 0.98 on duplicated rows vs. 0.80 honestly), so the meta-learner over-weighted HistGradientBoosting and gave Logistic Regression a negative weight. Fixing it raises its test ROC-AUC from 0.787 to 0.837.
+- The ROC-AUC and PR-AUC of the three single models don't depend on the threshold, so they are unchanged.
 
 ![ROC and precision-recall curves](plots/roc_pr_curves.png)
+
+### How the threshold is chosen
+
+1. The data is split 80/20 (stratified, seed 42). The test 20% is not touched until step 4.
+2. For each model, 5-fold `cross_val_predict` on the training set gives an out-of-fold probability for every training patient. The preprocessor and the oversampler are refit inside each fold.
+3. The threshold that maximises F1 on those out-of-fold predictions (200-point grid between 0.05 and 0.95) is fixed, and the model is refit on the full training set.
+4. The test set is scored once at that threshold.
+
+Out-of-fold predictions were used rather than a separate validation split because the training set has only 199 stroke cases. A 20% validation split would leave about 40 positives to place the threshold on, which is very noisy, and those 40 would be lost from the training data. Out-of-fold predictions use all 199 for the threshold, and the final model still trains on all of them. One caveat: each out-of-fold model trains on 80% of the training set, so the final model's probabilities can sit slightly differently.
+
+![Threshold selection on training out-of-fold predictions](plots/threshold_optimization.png)
+
+The API returns this threshold as `threshold`, plus `above_threshold`. The Low / Moderate / High tiers use fixed cut-offs (0.20 and 0.50), not the tuned threshold.
+
+### Limitations
+
+- **Small, rare-event test set.** 50 test strokes. Recall moves 2 points per patient and the confidence intervals are wide, so small metric differences between models (or between runs) are not meaningful.
+- **Low precision.** At the deployed threshold roughly 4 in 5 flagged patients did not have a stroke. This suits screening for follow-up, not diagnosis.
+- **Model choice was made on the test set.** Random Forest was picked as the deployed model earlier by comparing test-set scores. It is kept for continuity, but on the training-set out-of-fold metrics, Logistic Regression (ROC-AUC 0.842, PR-AUC 0.195) and the Stacking Ensemble (0.843, 0.192) rank as high as or higher than the Random Forest (0.836, 0.171). Treat the Random Forest's test numbers as slightly optimistic for that reason.
+- **Uncalibrated probabilities.** Models are trained on oversampled data with balanced class weights, so the probabilities are useful for ranking but are not calibrated absolute risks, and the Low / Moderate / High tiers inherit that.
+- **Not a medical device.** Single public dataset, no external validation; for education and research only.
 
 ---
 
@@ -54,6 +95,8 @@ Random Forest achieved the best F1 (0.2909) and ROC-AUC (0.8350) and is the mode
 ├── notebooks/
 │   └── stroke_risk_analysis.ipynb    ← EDA, feature engineering, model development
 ├── plots/                            ← Visualizations and app screenshot
+├── results/
+│   └── metrics_comparison.csv        ← Test metrics: previous vs. current threshold procedure (written by train.py)
 ├── app.py                            ← Streamlit inference app
 ├── train.py                          ← Training script with MLflow tracking (saves pkl)
 ├── requirements.txt                  ← App dependencies (pinned)
@@ -70,11 +113,13 @@ pip install -r requirements.txt
 streamlit run app.py
 
 # Optional: retrain and regenerate model/stroke_pipeline.pkl
+# (Python 3.12, with the pinned scikit-learn/numpy/pandas, so the API can load the pickle)
 pip install -r requirements-train.txt
-python train.py
+python train.py                 # ~1 min; logs the current and the previous procedure to MLflow
+python train.py --skip-legacy   # current procedure only
 ```
 
-To compare all training runs in MLflow:
+To compare all training runs in MLflow (parent runs `honest_oof` and `legacy_test_tuned`, one nested run per model):
 
 ```bash
 mlflow ui
@@ -93,7 +138,7 @@ The FastAPI service (`api.py`) also runs on AWS Lambda in **us-east-2**, alongsi
 curl -X POST https://g2mpug4tgqm5cngy5dvemcs5gu0fzwln.lambda-url.us-east-2.on.aws/predict \
   -H 'Content-Type: application/json' \
   -d '{"age":75,"gender":"Male","hypertension":true,"heart_disease":true,"ever_married":"Yes","work_type":"Private","Residence_type":"Urban","avg_glucose_level":220.0,"bmi":32.0,"smoking_status":"smokes"}'
-# {"probability":0.7678,"risk_tier":"High","threshold":0.5656,"above_threshold":true}
+# {"probability":0.7678,"risk_tier":"High","threshold":0.4977,"above_threshold":true}
 ```
 
 **Architecture**
@@ -130,7 +175,7 @@ image: Amazon ECR (stroke-risk-api, lifecycle policy keeps the last 2 images)
 
 ```bash
 scripts/deploy_lambda.sh                         # idempotent: creates or updates everything, prints the URL
-scripts/smoke_test_live.sh <function-url>        # /health + high/low-risk /predict checks
+scripts/smoke_test_live.sh <function-url>        # /health + high/low-risk /predict checks (incl. threshold 0.4977)
 ```
 
 The deploy script creates the ECR repo and IAM execution role (AWSLambdaBasicExecutionRole only) if they are missing, builds a `linux/arm64` image with `--provenance=false` (Lambda rejects attestation manifests), pushes it, deploys by digest, and sets up the Function URL, concurrency limit and log retention. The account ID is looked up at runtime, never stored.
@@ -141,7 +186,7 @@ The smoke test works against any base URL, including a local container:
 docker buildx build --platform linux/arm64 --provenance=false -f Dockerfile.lambda -t stroke-api-lambda --load .
 docker run --rm -p 8000:8000 stroke-api-lambda
 scripts/smoke_test_live.sh http://localhost:8000
-# expected: high-risk p=0.7678 "High", low-risk p=0.0129 "Low"
+# expected: high-risk p=0.7678 "High", low-risk p=0.0129 "Low", threshold 0.4977
 ```
 
 ---

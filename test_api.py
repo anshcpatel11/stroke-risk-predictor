@@ -9,6 +9,11 @@ import pytest
 from fastapi.testclient import TestClient
 from api import app
 
+# Decision threshold stored in model/stroke_pipeline.pkl. train.py chooses it by
+# maximising F1 on out-of-fold predictions for the training set (never on the
+# test set). The previous, test-tuned value was 0.5656.
+EXPECTED_THRESHOLD = 0.4977
+
 
 @pytest.fixture(scope="module")
 def client():
@@ -50,6 +55,7 @@ def test_predict_valid_input_returns_200(client):
     assert "risk_tier" in body
     assert 0.0 <= body["probability"] <= 1.0
     assert body["risk_tier"] in ("Low", "Moderate", "High")
+    assert body["threshold"] == pytest.approx(EXPECTED_THRESHOLD, abs=1e-4)
 
 
 def test_predict_invalid_gender_returns_422(client):
@@ -73,8 +79,8 @@ def test_predict_missing_field_returns_422(client):
 
 def test_predict_known_high_risk_patient(client):
     # Elderly, hypertensive, heart disease, high glucose, smoker --
-    # verified against the real trained model: probability ~0.768, well above
-    # the ~0.566 threshold, landing in the "High" tier (>0.50).
+    # verified against the real trained model: probability 0.7678, well above
+    # the 0.4977 threshold, landing in the "High" tier (>0.50).
     high_risk = {
         "age": 75,
         "gender": "Male",
@@ -97,8 +103,8 @@ def test_predict_known_high_risk_patient(client):
 
 def test_predict_known_low_risk_patient(client):
     # Young, no comorbidities, normal glucose/BMI, never smoked --
-    # verified against the real trained model: probability ~0.013, landing
-    # in the "Low" tier (<0.20).
+    # verified against the real trained model: probability 0.0129, below the
+    # 0.4977 threshold, landing in the "Low" tier (<0.20).
     low_risk = {
         "age": 25,
         "gender": "Female",
